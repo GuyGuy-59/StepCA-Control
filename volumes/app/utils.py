@@ -10,7 +10,7 @@ from typing import Optional
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.x509.oid import NameOID, ExtensionOID, ExtendedKeyUsageOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, ExtensionOID, NameOID
 
 # step-ca stamps every leaf cert with a private extension recording which
 # provisioner (by name, e.g. "jwk" or "acme") signed the issuance request.
@@ -50,6 +50,8 @@ def _parse_cert_type(cert) -> Optional[str]:
     try:
         eku = cert.extensions.get_extension_for_oid(ExtensionOID.EXTENDED_KEY_USAGE).value
     except x509.ExtensionNotFound:
+        return None
+    except ValueError:      # malformed EKU: do not let one bad cert break the list
         return None
     has_server = ExtendedKeyUsageOID.SERVER_AUTH in eku
     has_client = ExtendedKeyUsageOID.CLIENT_AUTH in eku
@@ -91,8 +93,11 @@ def parse_certificate(pem_bytes: bytes) -> Optional[dict]:
     except Exception:
         cn = sans[0] if sans else "(no CN)"
 
-    subject_dn = cert.subject.rfc4514_string()
-    issuer_dn = cert.issuer.rfc4514_string()
+    try:
+        subject_dn = cert.subject.rfc4514_string()
+        issuer_dn = cert.issuer.rfc4514_string()
+    except Exception:
+        return None
     provisioner = parse_step_provisioner(cert)
 
     is_ca = False
@@ -114,6 +119,8 @@ def parse_certificate(pem_bytes: bytes) -> Optional[dict]:
     try:
         pk = cert.public_key()
         key_type = type(pk).__name__.replace("PublicKey", "")
+        if key_type.startswith("MLDSA"):
+            key_type = "ML-DSA-" + key_type[len("MLDSA"):]
         if hasattr(pk, "key_size"):
             key_type += f"-{pk.key_size}"
     except Exception:

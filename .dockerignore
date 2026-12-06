@@ -1,0 +1,6 @@
+.git
+volumes/db
+volumes/stepca/secrets
+secrets
+root-ca-offline
+docs

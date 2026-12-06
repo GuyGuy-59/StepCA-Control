@@ -16,6 +16,7 @@
       <span class="user">{{ user }}</span>
       <a class="ca-dl" href="{{ url_for('main.api_ca_cert') }}" download>Download CA cert</a>
       <button class="refresh" id="refresh">Refresh</button>
+      <a class="logout" href="{{ url_for('main.account') }}">Account</a>
       <a class="logout" href="{{ url_for('main.logout') }}">Sign out</a>
     </header>
 
@@ -80,10 +81,14 @@
           <option value="ec256" selected>EC P-256</option>
           <option value="ec384">EC P-384</option>
           <option value="ec521">EC P-521</option>
-          <option value="rsa2048">RSA 2048</option>
-          <option value="rsa3072">RSA 3072</option>
           <option value="rsa4096">RSA 4096</option>
+          <option value="rsa8192">RSA 8192 (slow)</option>
           <option value="ed25519">Ed25519</option>
+          {% if pqc_enabled %}
+          <option value="mldsa44">ML-DSA-44 (post-quantum)</option>
+          <option value="mldsa65">ML-DSA-65 (post-quantum)</option>
+          <option value="mldsa87">ML-DSA-87 (post-quantum)</option>
+          {% endif %}
         </select>
 
         <label for="issueP12Password">PKCS#12 password <span class="hint">(optional — protects the .p12 bundle's private key)</span></label>

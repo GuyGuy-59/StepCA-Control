@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smallstep CA UI — Account</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Smallstep&nbsp;<span>CA UI</span></h1>
+    <span class="spacer"></span>
+    <span class="user">{{ user }}</span>
+    <a class="ca-dl" href="{{ url_for('main.index') }}">Certificates</a>
+    <a class="logout" href="{{ url_for('main.logout') }}">Sign out</a>
+  </header>
+
+  <main class="account">
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+    <div class="flash {{ category }}">{{ message }}</div>
+    {% endfor %}
+
+    <section class="card">
+      <h2>Two-factor authentication
+        {% if mfa_enabled %}<span class="badge ok">on</span>{% else %}<span class="badge">off</span>{% endif %}
+      </h2>
+      <p class="hint">A time-based code (RFC 6238, 6 digits, 30 seconds) from an authenticator app such as Aegis, FreeOTP,
+        Google or Microsoft Authenticator, Bitwarden or 1Password, asked after the password.</p>
+
+      {% if mfa_required and not mfa_enabled %}
+      <div class="flash error">Two-factor authentication is required on this server: enrol it to continue.</div>
+      {% endif %}
+
+      {% if recovery_codes %}
+      <h3>Recovery codes</h3>
+      <p class="hint">Each code works once and is shown only now. Keep them somewhere safe: they are the way back in if you lose your phone.</p>
+      <ul class="codes">{% for c in recovery_codes %}<li>{{ c }}</li>{% endfor %}</ul>
+
+      {% elif mfa_setup %}
+      <h3>Scan this QR code</h3>
+      {% if mfa_setup.svg %}<div class="qr">{{ mfa_setup.svg|safe }}</div>
+      {% else %}<p class="hint">The QR code is not available on this server: add the key by hand.</p>{% endif %}
+      <p class="hint">Or enter this key by hand (time-based, 6 digits, 30 seconds): <code>{{ mfa_setup.secret }}</code></p>
+      <form method="post" action="{{ url_for('main.account_mfa') }}" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="confirm">
+        <label for="code">First code shown by the app</label>
+        <input type="text" id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required autofocus>
+        <button type="submit">Confirm</button>
+      </form>
+      <form method="post" action="{{ url_for('main.account_mfa') }}" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="cancel">
+        <button type="submit" class="secondary">Cancel</button>
+      </form>
+
+      {% elif mfa_enabled %}
+      <p class="hint">{{ mfa_left }} recovery code{{ '' if mfa_left == 1 else 's' }} left.</p>
+      <form method="post" action="{{ url_for('main.account_mfa') }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <label for="current">Current password</label>
+        <input type="password" id="current" name="current" autocomplete="current-password" required>
+        <label for="code2">Code of your app (or a recovery code)</label>
+        <input type="text" id="code2" name="code" autocomplete="one-time-code" maxlength="20" required>
+        <div class="actions">
+          <button type="submit" name="action" value="regenerate" class="secondary">New recovery codes</button>
+          {% if not mfa_required %}<button type="submit" name="action" value="disable" class="danger">Turn off</button>{% endif %}
+        </div>
+      </form>
+
+      {% else %}
+      <form method="post" action="{{ url_for('main.account_mfa') }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="begin">
+        <button type="submit">Set up</button>
+      </form>
+      {% endif %}
+    </section>
+  </main>
+</div>
+</body>
+</html>

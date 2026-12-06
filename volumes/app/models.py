@@ -8,18 +8,20 @@ in utils.py), plus the dashboard's own `dashboard_users` / `dashboard_settings`
 tables.
 """
 
+import base64
+import datetime as dt
+import hashlib
 import json
 import logging
 import secrets
-import datetime as dt
 from dataclasses import dataclass
 from typing import Optional
 
-import psycopg2
-from werkzeug.security import generate_password_hash
-
 import config
+import psycopg2
 import utils
+from cryptography.fernet import Fernet, InvalidToken
+from werkzeug.security import generate_password_hash
 
 log = logging.getLogger("pki-dashboard")
 
@@ -62,6 +64,10 @@ def migrate():
                 "  password_hash text NOT NULL,"
                 "  created_at    timestamptz NOT NULL DEFAULT now())"
             )
+            # Two-factor authentication (mfa.py). Secret and recovery hashes are stored encrypted.
+            for column in ("totp_secret text", "totp_enabled boolean NOT NULL DEFAULT false",
+                           "totp_last bigint NOT NULL DEFAULT 0", "recovery text"):
+                cur.execute(f"ALTER TABLE dashboard_users ADD COLUMN IF NOT EXISTS {column}")
             # ON CONFLICT DO NOTHING + RETURNING makes seeding idempotent and lets
             # only the worker that actually inserted the row log its password.
             default_password = secrets.token_urlsafe(18)
@@ -101,6 +107,77 @@ def upsert_user(username: str, password_hash: str):
             "ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash",
             (username, password_hash),
         )
+
+
+# --- Two-factor authentication ----------------------------------------------------------
+# The TOTP secret and the recovery code hashes are encrypted with a key derived from the
+# PostgreSQL password, which lives in a Docker secret and not in the database: a database
+# dump alone does not reveal them.
+
+def _fernet() -> Fernet:
+    key = hashlib.sha256(b"stepca-control-mfa:" + config.DB_PASSWORD.encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def _seal(text: str) -> str:
+    return _fernet().encrypt(text.encode()).decode()
+
+
+def _unseal(token: Optional[str]) -> str:
+    if not token:
+        return ""
+    try:
+        return _fernet().decrypt(token.encode()).decode()
+    except InvalidToken:
+        return ""
+
+
+def mfa_state(username: str) -> dict:
+    """{'enabled', 'secret', 'last', 'recovery'} of a user (empty values for an unknown user)."""
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT totp_enabled, totp_secret, totp_last, recovery FROM dashboard_users WHERE username = %s",
+            (username,),
+        )
+        row = cur.fetchone()
+    if not row:
+        return {"enabled": False, "secret": "", "last": 0, "recovery": []}
+    recovery = _unseal(row[3])
+    return {"enabled": bool(row[0]), "secret": _unseal(row[1]), "last": int(row[2] or 0),
+            "recovery": json.loads(recovery) if recovery else []}
+
+
+def _update_user(username: str, **fields):
+    cols = ", ".join(f"{k} = %s" for k in fields)
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute(f"UPDATE dashboard_users SET {cols} WHERE username = %s", (*fields.values(), username))
+
+
+def begin_totp(username: str, secret: str):
+    """Store an unconfirmed secret (replaces any previous one)."""
+    _update_user(username, totp_secret=_seal(secret), totp_enabled=False, totp_last=0, recovery=None)
+
+
+def enable_totp(username: str, step: int, recovery_hashes: list):
+    _update_user(username, totp_enabled=True, totp_last=step, recovery=_seal(json.dumps(recovery_hashes)))
+
+
+def set_recovery(username: str, recovery_hashes: list):
+    _update_user(username, recovery=_seal(json.dumps(recovery_hashes)))
+
+
+def disable_totp(username: str):
+    _update_user(username, totp_secret=None, totp_enabled=False, totp_last=0, recovery=None)
+
+
+def use_totp_step(username: str, step: int) -> bool:
+    """Accept a time step once (replay protection); atomic across the worker processes."""
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE dashboard_users SET totp_last = %s WHERE username = %s AND totp_last < %s RETURNING id",
+            (step, username, step),
+        )
+        return cur.fetchone() is not None
 
 
 def _parse_pem(pem_bytes: bytes, revoked_serials: dict) -> Optional[CertInfo]:
@@ -155,7 +232,7 @@ def _serial_from_nkey(raw) -> str:
     try:
         return format(int(raw), "x")
     except ValueError:
-        return raw.lower().lstrip("0x")
+        return raw.lower().removeprefix("0x")
 
 
 def _load_revoked() -> dict:
@@ -174,7 +251,7 @@ def _load_revoked() -> dict:
                             if k in rec and rec[k]:
                                 serial = (
                                     _serial_from_nkey(rec[k]) if k == "nkey"
-                                    else str(rec[k]).lower().lstrip("0x")
+                                    else str(rec[k]).lower().removeprefix("0x")
                                 )
                                 break
                         when = None
@@ -197,11 +274,12 @@ def _load_revoked() -> dict:
                         if serial:
                             revoked[serial] = when
                     break
-                except psycopg2.Error:
-                    conn.rollback()
+                except psycopg2.errors.UndefinedTable:
+                    conn.rollback()   # try the next known table name
                     continue
-    except Exception as e:
-        log.warning("Could not read revocations: %s", e)
+    except psycopg2.OperationalError:
+        # Database unreachable: surface it rather than show revoked certificates as valid.
+        raise
     return revoked
 
 

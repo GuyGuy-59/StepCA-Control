@@ -5,9 +5,13 @@
 # Idempotent: safe to re-run. It will NOT overwrite an existing CA unless you
 # pass --force (which wipes ./step-ca and starts over).
 #
+# Usage:  ./init-ca.sh [CA_DNS] [--force [--yes]]
+#   CA_DNS (optional) is written to .env; .env is created from .env.example if
+#   missing. CA_KEY_TYPE in .env picks the Root/Intermediate key algorithm
+#   (EC-P521 by default, or post-quantum ML-DSA-44/65/87).
+#
 # What it does, using throwaway step-ca containers (no long-running service):
-#   1. Generates a Root CA (EC P-521, ~20 years) and an Intermediate CA
-#      (EC P-521, ~10 years).
+#   1. Generates a Root CA (~20 years) and an Intermediate CA (~10 years).
 #   2. Generates database and provisioner passwords.
 #   3. Creates two provisioners:
 #        - jwk  (JWK) — manual / scripted issuance
@@ -22,10 +26,43 @@
 
 set -euo pipefail
 
-# ---- Domain (.env) -----------------------------------------------------------
-[[ -f .env ]] || { echo "Missing .env, copy .env.example to .env and set CA_DNS first." >&2; exit 1; }
-source .env
-: "${CA_DNS}"
+# ---- Arguments -------------------------------------------------------------
+FORCE=0
+YES=0
+ARG_DNS=""
+for arg in "$@"; do
+    case "$arg" in
+        --force) FORCE=1 ;;
+        --yes) YES=1 ;;
+        -h|--help) sed -n '3,/^# ====/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+        -*) echo "Unknown option: $arg (see --help)" >&2; exit 2 ;;
+        *) ARG_DNS="$arg" ;;
+    esac
+done
+
+# ---- Configuration (.env) --------------------------------------------------
+[[ -f .env ]] || cp .env.example .env
+if [[ -n "$ARG_DNS" ]]; then
+    [[ "$ARG_DNS" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] \
+        || { echo "Invalid CA_DNS '$ARG_DNS' (letters, digits, dots and hyphens only)." >&2; exit 1; }
+    sed -i.bak "s|^CA_DNS=.*|CA_DNS=${ARG_DNS}|" .env && rm -f .env.bak
+fi
+# Read .env as data (never `source` it: it would execute whatever it contains).
+env_get() { grep -E "^$1=" .env | tail -n1 | cut -d= -f2- | tr -d '\r"'"'"' '; }
+CA_DNS="$(env_get CA_DNS)"
+CA_KEY_TYPE="$(env_get CA_KEY_TYPE)"; CA_KEY_TYPE="${CA_KEY_TYPE:-EC-P521}"
+[[ -n "$CA_DNS" ]] || { echo "CA_DNS is not set in .env" >&2; exit 1; }
+# The value ends up in ca.json, a sed expression and certificate URLs: restrict it.
+[[ "$CA_DNS" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] \
+    || { echo "Invalid CA_DNS '$CA_DNS' (letters, digits, dots and hyphens only)." >&2; exit 1; }
+
+# step flags for the Root/Intermediate key algorithm.
+case "$CA_KEY_TYPE" in
+    EC-P521)   KEY_ARGS=(--kty EC --curve P-521) ;;
+    EC-P384)   KEY_ARGS=(--kty EC --curve P-384) ;;
+    ML-DSA-44|ML-DSA-65|ML-DSA-87) KEY_ARGS=(--kty "$CA_KEY_TYPE") ;;
+    *) echo "Invalid CA_KEY_TYPE='$CA_KEY_TYPE' (EC-P521, EC-P384, ML-DSA-44/65/87)." >&2; exit 1 ;;
+esac
 
 # ---- Settings (edit to taste) ----------------------------------------------
 CA_NAME="Smallstep CA UI"
@@ -34,7 +71,7 @@ INT_SUBJECT="Smallstep CA UI Intermediate CA"
 PROVISIONER_NAME="jwk"
 ROOT_VALIDITY="175320h"        # ~20 years
 INT_VALIDITY="87660h"          # ~10 years
-STEP_IMAGE="smallstep/step-ca:latest"
+STEP_IMAGE="smallstep-ca-pqc:local"   # built from BUILD/step-ca.Dockerfile (has ML-DSA)
 
 STEP_DIR="./volumes/stepca"    # mounted into containers as /home/step
 SECRETS_DIR="./secrets"
@@ -46,12 +83,11 @@ ok()   { echo "$(c '1;32' '[+]') $*"; }
 warn() { echo "$(c '1;33' '[!]') $*"; }
 die()  { echo "$(c '1;31' '[x]') $*" >&2; exit 1; }
 
-FORCE=0
-[[ "${1:-}" == "--force" ]] && FORCE=1
-
 # ---- Preconditions ---------------------------------------------------------
 command -v docker >/dev/null || die "docker not found in PATH."
 docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon."
+info "Building the step-ca image (first run compiles step-ca, takes a few minutes)…"
+docker compose build pki >/dev/null || die "docker compose build pki failed."
 
 # Offline vault for the root key + its password. NOT needed by the running CA;
 # move it off this host after backup. Defined here so run_step can mount it.
@@ -64,6 +100,13 @@ if [[ -d "$STEP_DIR/certs" && -f "$STEP_DIR/config/ca.json" && $FORCE -eq 0 ]]; 
 fi
 
 if [[ $FORCE -eq 1 ]]; then
+    warn "--force destroys the CA keys, the OFFLINE ROOT KEY (${OFFLINE_DIR}/) and all passwords."
+    warn "Existing database content (volumes/db) is NOT removed: stop the stack and delete it too,"
+    warn "otherwise PostgreSQL keeps the old password and step-ca cannot connect."
+    if [[ $YES -eq 0 ]]; then
+        read -r -p "Type 'destroy' to continue: " answer
+        [[ "$answer" == "destroy" ]] || die "Aborted."
+    fi
     warn "--force: wiping generated CA material in $STEP_DIR (keeping config/templates)"
     rm -rf "$STEP_DIR/certs" "$STEP_DIR/secrets" "$STEP_DIR/db" "$STEP_DIR/config/ca.json" "$OFFLINE_DIR"
 fi
@@ -121,10 +164,10 @@ ok "Passwords written (root password isolated in ${OFFLINE_DIR}/)."
 # ---- 2. Root CA ------------------------------------------------------------
 # The root key is protected by its OWN password and will be moved offline once
 # it has signed the intermediate. The running CA never uses it.
-info "Creating Root CA (EC P-521, ${ROOT_VALIDITY})…"
+info "Creating Root CA (${CA_KEY_TYPE}, ${ROOT_VALIDITY})…"
 run_step certificate create \
     --profile root-ca \
-    --kty EC --curve P-521 \
+    "${KEY_ARGS[@]}" \
     --not-after "$ROOT_VALIDITY" \
     --password-file /offline/root_password \
     "$ROOT_SUBJECT" certs/root_ca.crt secrets/root_ca_key
@@ -133,10 +176,10 @@ ok "Root CA created."
 # ---- 3. Intermediate CA ----------------------------------------------------
 # Signed BY the root (root key + root password), but the intermediate's own key
 # is encrypted with the SEPARATE intermediate password (the one the CA uses).
-info "Creating Intermediate CA (EC P-521, ${INT_VALIDITY})…"
+info "Creating Intermediate CA (${CA_KEY_TYPE}, ${INT_VALIDITY})…"
 run_step certificate create \
     --profile intermediate-ca \
-    --kty EC --curve P-521 \
+    "${KEY_ARGS[@]}" \
     --not-after "$INT_VALIDITY" \
     --ca certs/root_ca.crt \
     --ca-key secrets/root_ca_key \
@@ -161,6 +204,7 @@ ok "Root key moved to ${OFFLINE_DIR}/ (remove this directory from the CA host af
 
 # ---- 4. Provisioner JWK key ------------------------------------------------
 # Generate a JWK keypair for the admin provisioner, encrypted with PROV_PWD.
+# Always EC: JOSE (JWK/JWT) has no ML-DSA support yet, whatever CA_KEY_TYPE is.
 info "Generating JWK provisioner key…"
 run_step crypto jwk create \
     --kty EC --crv P-521 \
@@ -214,7 +258,7 @@ cat > "$STEP_DIR/config/ca.json" <<JSON
     "key": "/home/step/secrets/intermediate_ca_key",
     "address": ":443",
     "insecureAddress": "",
-    "dnsNames": ["${CA_DNS}"],
+    "dnsNames": ["${CA_DNS}", "pki"],
     "logger": { "format": "text" },
     "db": {
         "type": "postgresql",
@@ -290,7 +334,7 @@ echo "    - acme  (ACME)"
 echo
 echo "  Next:"
 echo "    1. Point ${CA_DNS} at this host (DNS or /etc/hosts)."
-echo "    2. docker compose up -d"
+echo "    2. docker compose up -d --build"
 echo "    3. Trust the root: volumes/stepca/certs/root_ca.crt"
 echo
 echo "  $(c '1;33' 'IMPORTANT — root key is now in ./root-ca-offline/')"

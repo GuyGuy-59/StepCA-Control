@@ -1,0 +1,12 @@
+# Runtime dependencies of the dashboard, pinned. Update deliberately:
+#   pip install -U <pkg> && pip freeze   then re-run the tests and `pip-audit -r BUILD/requirements.txt`.
+Flask==3.1.3
+Werkzeug==3.1.9
+click==8.5.1
+asgiref==3.13.0
+uvicorn==0.55.0
+requests==2.34.2
+psycopg2-binary==2.9.13
+cryptography==51.0.1       # >= 48 for ML-DSA support
+PyJWT==2.15.1
+segno==1.6.6            # QR code of the MFA enrolment (optional: the key can be typed)

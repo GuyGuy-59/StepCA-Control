@@ -185,7 +185,10 @@ function downloadBase64(filename, b64, mimeType) {
 if (ISSUE_ENABLED) {
   let lastIssued = null;
 
-  const showResult = () => document.getElementById("issueResult").classList.add("show");
+  const showResult = () => {
+    document.getElementById("dlP12").hidden = !(lastIssued && lastIssued.p12_b64);
+    document.getElementById("issueResult").classList.add("show");
+  };
   const openIssueModal = () => {
     document.getElementById("issueForm").reset();
     document.getElementById("issueResult").classList.remove("show");
@@ -214,7 +217,7 @@ if (ISSUE_ENABLED) {
   });
   document.getElementById("dlP12").addEventListener("click", (e) => {
     e.preventDefault();
-    if (lastIssued) downloadBase64(`${lastIssued.cn}.p12`, lastIssued.p12_b64, "application/x-pkcs12");
+    if (lastIssued && lastIssued.p12_b64) downloadBase64(`${lastIssued.cn}.p12`, lastIssued.p12_b64, "application/x-pkcs12");
   });
 
   document.getElementById("issueForm").addEventListener("submit", async (e) => {

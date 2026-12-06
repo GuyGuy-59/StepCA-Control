@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Smallstep CA UI — read-only dashboard for step-ca certificates.
+Smallstep CA UI — dashboard for step-ca certificates.
 
 - Lists issued certificates (read from PostgreSQL, parsed via `cryptography`).
 - Displays subject, SANs, issuance/expiry, status, fingerprint, serial.
@@ -14,20 +14,22 @@ environment variables).
 """
 
 import datetime as dt
+import os
 
 import click
-from flask import Flask
-from werkzeug.security import generate_password_hash
-
 import config
 import models
+from flask import Flask
 from routes import bp
+from werkzeug.security import generate_password_hash
 
 app = Flask(__name__)
 app.secret_key = config.SECRET_KEY
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
+    # Set COOKIE_SECURE=true once the dashboard is served over HTTPS (reverse proxy / TLS).
+    SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "false").lower() in ("1", "true", "yes"),
     PERMANENT_SESSION_LIFETIME=dt.timedelta(days=7),
 )
 
@@ -42,6 +44,14 @@ def create_user_cmd(username, password):
     """Create or update a dashboard login (docker exec -it pki-dashboard flask --app app create-user <username>)."""
     models.upsert_user(username, generate_password_hash(password))
     click.echo(f"User '{username}' created/updated.")
+
+
+@app.cli.command("reset-mfa")
+@click.argument("username")
+def reset_mfa_cmd(username):
+    """Turn off the second factor of a user who lost both the phone and the recovery codes."""
+    models.disable_totp(username)
+    click.echo(f"Two-factor authentication reset for '{username}'. The user enrols again at next sign-in.")
 
 
 if __name__ == "__main__":

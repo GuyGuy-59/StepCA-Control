@@ -8,6 +8,7 @@ constant — edit as needed.
 """
 
 import json
+import os
 import secrets
 import time
 from pathlib import Path
@@ -16,12 +17,12 @@ import psycopg2
 
 
 def _read_pg_password() -> str:
-    # Mounted read-only into the container; falls back to a placeholder if absent.
-    for p in ("/run/secrets/pg_password", "/app/secrets/pg_password.txt"):
+    # Mounted read-only into the container (Docker secret, or the file as a fallback).
+    for p in ("/run/secrets/pg_password", "/secrets/pg_password.txt"):
         f = Path(p)
         if f.is_file():
             return f.read_text().strip()
-    return "CHANGEME"
+    raise RuntimeError("PostgreSQL password not found: run init-ca.sh (secrets/pg_password.txt).")
 
 
 def _read_jwk_provisioner() -> tuple:
@@ -29,7 +30,7 @@ def _read_jwk_provisioner() -> tuple:
     # Absent until init-ca.sh has run, in which case both revocation and
     # issuance stay disabled. Filename kept as revoke_jwk.json (that's what
     # init-ca.sh writes) even though the key now also signs issuance tokens.
-    f = Path("/app/secrets/revoke_jwk.json")
+    f = Path("/secrets/revoke_jwk.json")
     if f.is_file():
         try:
             data = json.loads(f.read_text())
@@ -40,7 +41,7 @@ def _read_jwk_provisioner() -> tuple:
 
 
 def _read_ca_dns() -> str:
-    f = Path("/app/secrets/ca.json")
+    f = Path("/secrets/ca.json")
     if f.is_file():
         try:
             names = json.loads(f.read_text()).get("dnsNames") or []
@@ -52,7 +53,8 @@ def _read_ca_dns() -> str:
 
 
 # --- PostgreSQL (step-ca database) ------------------------------------------
-DB_DSN = f"postgresql://stepca:{_read_pg_password()}@pki-db:5432/stepca?sslmode=disable"
+DB_PASSWORD = _read_pg_password()
+DB_DSN = f"postgresql://stepca:{DB_PASSWORD}@pki-db:5432/stepca?sslmode=disable"
 
 
 # Arbitrary constant, shared with app.py's own migration: serializes schema
@@ -132,11 +134,17 @@ CA_DNS = _read_ca_dns()
 CA_AUDIENCE = f"https://{CA_DNS}:443"
 # Shown in the dashboard header — same CA_DNS, no separate name to keep in sync.
 CA_DISPLAY_NAME = CA_DNS
-CA_VERIFY = False                    # or "/app/root_ca.crt" for strict verification
+# Verify step-ca's TLS certificate against the PKI's own root (mounted by docker-compose.yml;
+# "pki" is in the CA's dnsNames). Falls back to no verification if the file is absent.
+CA_VERIFY = "/secrets/root_ca.crt" if Path("/secrets/root_ca.crt").is_file() else False
 JWK_PROVISIONER_NAME = "jwk"
 JWK_PROVISIONER_KID, JWK_PROVISIONER_JWK = _read_jwk_provisioner()
 REVOKE_ENABLED = JWK_PROVISIONER_JWK is not None
 ISSUE_ENABLED = JWK_PROVISIONER_JWK is not None
+# ML-DSA (FIPS 204) leaf certificates, set by PQC_ENABLED in .env (default true:
+# docker-compose.yml builds an ML-DSA-capable step-ca). Set it to false when running
+# the stock smallstep/step-ca image (<= 0.30.2), which rejects ML-DSA CSRs.
+PQC_ENABLED = os.environ.get("PQC_ENABLED", "false").strip().lower() in ("1", "true", "yes")
 
 # --- Server -----------------------------------------------------------------
 # Only used by `python app.py` for local dev; the container runs uvicorn/asgi.py.

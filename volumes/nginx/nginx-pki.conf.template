@@ -1,32 +1,57 @@
-# Smallstep CA UI — HTTP distribution + dashboard reverse proxy (port 80).
+# StepCA-Control: HTTP distribution (AIA, CRL) and HTTPS reverse proxy for the dashboard.
+#
+# nginx obtains and renews its own certificate from this PKI with its ACME module
+# (HTTP-01, provisioner "acme" of step-ca): no certificate to create by hand.
 
+resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;   # Docker (127.0.0.11) or podman, read from resolv.conf
+
+acme_issuer pki {
+    uri                     https://pki:443/acme/acme/directory;
+    state_path              /var/cache/nginx/acme-pki;      # account key + certificate, kept in a volume
+    accept_terms_of_service;
+    ssl_trusted_certificate /etc/pki/root_ca.crt;           # trust the CA's own root
+    ssl_verify              on;
+}
+acme_shared_zone zone=ngx_acme_shared:1M;
+
+# --- HTTP :80 -- AIA, CRL, ACME HTTP-01 challenge (answered by the module); the rest goes to HTTPS ---
 server {
     listen 80;
     server_name ${CA_DNS};
 
-    resolver 127.0.0.11 valid=10s ipv6=off;   # Docker internal DNS
+    include /etc/nginx/snippets/pki-locations.conf;
 
-    # --- CRL: proxy to step-ca's /crl endpoint ---
-    location = /intermediate_ca.crl {
-        set $ca_backend https://pki:443;
-        proxy_pass $ca_backend/crl;
-        proxy_ssl_verify off;
-        proxy_ssl_server_name on;
-        proxy_ssl_name ${CA_DNS};
-        proxy_set_header Host ${CA_DNS};
-        proxy_hide_header Content-Type;
-        add_header Content-Type application/pkix-crl;
-        add_header Cache-Control "public, max-age=3600";
+    location / {
+        return 301 https://$host:${DASHBOARD_HTTPS_PORT}$request_uri;
     }
+}
 
-    # --- AIA: intermediate certificate (static, world-readable) ---
-    location = /intermediate_ca.crt {
-        alias /etc/pki/intermediate_ca.crt;
-        default_type application/pkix-cert;
-        add_header Cache-Control "public, max-age=86400";
-    }
+# --- HTTPS :443 -- the dashboard, with a certificate issued by the PKI ---
+server {
+    listen 443 ssl;
+    server_name ${CA_DNS};
 
-    # --- Dashboard (reverse proxy to Flask) ---
+    acme_certificate pki;
+    ssl_certificate         $acme_certificate;
+    ssl_certificate_key     $acme_certificate_key;
+    ssl_certificate_cache   max=2;
+
+    # TLS hardening. The certificate is ECDSA, so the TLS 1.2 list is ECDSA-only (TLS 1.3 suites are fixed).
+    ssl_protocols             TLSv1.2 TLSv1.3;
+    ssl_ciphers               "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305";
+    ssl_prefer_server_ciphers on;
+    # X25519MLKEM768 is the post-quantum hybrid key exchange; the others are the classical fallbacks.
+    ssl_ecdh_curve            X25519MLKEM768:X25519:secp384r1;
+    ssl_session_cache         shared:SSL:10m;
+    ssl_session_timeout       10m;
+    ssl_session_tickets       off;
+    ssl_stapling              off;        # no OCSP responder: revocation is by CRL
+    ssl_stapling_verify       off;
+
+    add_header Strict-Transport-Security "max-age=63072000" always;
+
+    include /etc/nginx/snippets/pki-locations.conf;
+
     location / {
         set $dash_backend http://pki-dashboard:5000;
         proxy_pass $dash_backend;

@@ -9,6 +9,7 @@
 <body>
 <div class="login-wrap">
   <form class="login-card" method="post" novalidate>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
     <h1>Smallstep&nbsp;<span>CA UI</span></h1>
     <p class="sub">Sign in to view the certificate dashboard.</p>
 
