@@ -21,6 +21,7 @@ import config
 import psycopg2
 import utils
 from cryptography.fernet import Fernet, InvalidToken
+from psycopg2 import sql
 from werkzeug.security import generate_password_hash
 
 log = logging.getLogger("pki-dashboard")
@@ -77,6 +78,7 @@ def migrate():
                 ("admin", generate_password_hash(default_password)),
             )
             if cur.fetchone():
+                # nosemgrep: python-logger-credential-disclosure -- one-time bootstrap password
                 log.warning(
                     "Created default dashboard user 'admin' with password: %s "
                     "(log in and create a named user, see README)",
@@ -141,16 +143,22 @@ def mfa_state(username: str) -> dict:
         )
         row = cur.fetchone()
     if not row:
-        return {"enabled": False, "secret": "", "last": 0, "recovery": []}
+        return {"enabled": False, "secret": "", "last": 0, "recovery": []}  # nosec B105
     recovery = _unseal(row[3])
     return {"enabled": bool(row[0]), "secret": _unseal(row[1]), "last": int(row[2] or 0),
             "recovery": json.loads(recovery) if recovery else []}
 
 
+_USER_COLUMNS = frozenset({"totp_secret", "totp_enabled", "totp_last", "recovery"})
+
+
 def _update_user(username: str, **fields):
-    cols = ", ".join(f"{k} = %s" for k in fields)
+    if not set(fields) <= _USER_COLUMNS:
+        raise ValueError("unexpected dashboard_users column")
+    cols = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(k)) for k in fields)
     with db_connect() as conn, conn.cursor() as cur:
-        cur.execute(f"UPDATE dashboard_users SET {cols} WHERE username = %s", (*fields.values(), username))
+        cur.execute(sql.SQL("UPDATE dashboard_users SET {} WHERE username = %s").format(cols),
+                    (*fields.values(), username))
 
 
 def begin_totp(username: str, secret: str):
@@ -241,7 +249,7 @@ def _load_revoked() -> dict:
         with db_connect() as conn, conn.cursor() as cur:
             for table in ("revoked_x509_certs", "x509_certs_revoked"):
                 try:
-                    cur.execute(f"SELECT * FROM {table}")
+                    cur.execute(sql.SQL("SELECT * FROM {}").format(sql.Identifier(table)))
                     rows = cur.fetchall()
                     cols = [d[0] for d in cur.description]
                     for row in rows:
@@ -289,7 +297,7 @@ def load_certs() -> list:
     with db_connect() as conn, conn.cursor() as cur:
         for table in ("x509_certs", "ssh_certs"):
             try:
-                cur.execute(f"SELECT * FROM {table}")
+                cur.execute(sql.SQL("SELECT * FROM {}").format(sql.Identifier(table)))
             except psycopg2.Error:
                 conn.rollback()
                 continue

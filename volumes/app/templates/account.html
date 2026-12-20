@@ -39,7 +39,7 @@
 
       {% elif mfa_setup %}
       <h3>Scan this QR code</h3>
-      {% if mfa_setup.svg %}<div class="qr">{{ mfa_setup.svg|safe }}</div>
+      {% if mfa_setup.svg %}<div class="qr">{# nosemgrep: template-unescaped-with-safe -- SVG generated server-side by mfa.qr_svg() #}{{ mfa_setup.svg|safe }}</div>
       {% else %}<p class="hint">The QR code is not available on this server: add the key by hand.</p>{% endif %}
       <p class="hint">Or enter this key by hand (time-based, 6 digits, 30 seconds): <code>{{ mfa_setup.secret }}</code></p>
       <form method="post" action="{{ url_for('main.account_mfa') }}" class="inline">

@@ -6,6 +6,7 @@ Pure parsing only — no DB, no notion of "now" or revocation status. Callers
 """
 
 import datetime as dt
+import logging
 from typing import Optional
 
 from cryptography import x509
@@ -86,7 +87,7 @@ def parse_certificate(pem_bytes: bytes) -> Optional[dict]:
     except x509.ExtensionNotFound:
         pass
     except Exception:
-        pass
+        logging.getLogger(__name__).debug("could not read SAN extension", exc_info=True)
 
     try:
         cn = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
@@ -105,7 +106,7 @@ def parse_certificate(pem_bytes: bytes) -> Optional[dict]:
         bc = cert.extensions.get_extension_for_oid(ExtensionOID.BASIC_CONSTRAINTS)
         is_ca = bool(bc.value.ca)
     except Exception:
-        pass
+        logging.getLogger(__name__).debug("could not read basicConstraints", exc_info=True)
 
     try:
         not_before = cert.not_valid_before_utc

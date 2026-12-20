@@ -148,5 +148,5 @@ PQC_ENABLED = os.environ.get("PQC_ENABLED", "false").strip().lower() in ("1", "t
 
 # --- Server -----------------------------------------------------------------
 # Only used by `python app.py` for local dev; the container runs uvicorn/asgi.py.
-LISTEN_HOST = "0.0.0.0"
+LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1")   # loopback unless overridden
 LISTEN_PORT = 5000

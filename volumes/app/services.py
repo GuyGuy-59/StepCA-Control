@@ -30,6 +30,7 @@ CERT_TYPE_OID = x509.ObjectIdentifier("1.3.6.1.4.1.99999.1.1")
 
 # Key types offered for issuance. RSA below 4096 bits is deliberately excluded.
 KEY_TYPES = {
+    # nosemgrep: insufficient-ec-key-size -- P-256 is offered on purpose for client compatibility
     "ec256": lambda: ec.generate_private_key(ec.SECP256R1()),
     "ec384": lambda: ec.generate_private_key(ec.SECP384R1()),
     "ec521": lambda: ec.generate_private_key(ec.SECP521R1()),
@@ -145,7 +146,7 @@ def _build_pkcs12(key, cert_pem: str, ca_pem: str, cn: str, password: str) -> by
 
 
 def issue_certificate(cn: str, sans: list, key_type: str = "ec256", cert_type: str = "server",
-                       p12_password: str = "") -> tuple:
+                       p12_password: str = "") -> tuple:  # nosec B107 - empty = "no .p12 requested"
     """
     Generates a keypair + CSR and has step-ca sign it via the "jwk"
     provisioner's HTTP /1.0/sign endpoint (the same flow `step ca certificate`
