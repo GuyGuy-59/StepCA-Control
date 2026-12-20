@@ -142,8 +142,8 @@ JWK_PROVISIONER_KID, JWK_PROVISIONER_JWK = _read_jwk_provisioner()
 REVOKE_ENABLED = JWK_PROVISIONER_JWK is not None
 ISSUE_ENABLED = JWK_PROVISIONER_JWK is not None
 # ML-DSA (FIPS 204) leaf certificates, set by PQC_ENABLED in .env (default true:
-# docker-compose.yml builds an ML-DSA-capable step-ca). Set it to false when running
-# the stock smallstep/step-ca image (<= 0.30.2), which rejects ML-DSA CSRs.
+# docker-compose.yml uses step-ca >= 0.31.0). Set it to false when running an
+# older smallstep/step-ca image (<= 0.30.2), which rejects ML-DSA CSRs.
 PQC_ENABLED = os.environ.get("PQC_ENABLED", "false").strip().lower() in ("1", "true", "yes")
 
 # --- Server -----------------------------------------------------------------

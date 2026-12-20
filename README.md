@@ -32,7 +32,7 @@ JWK provisioners, CRL), Docker Compose runs it.
 |------|------------|
 | [`init-ca.sh`](init-ca.sh) | Generates the whole PKI (keys, passwords, `ca.json`, provisioners, template) from `.env` |
 | [`docker-compose.yml`](docker-compose.yml) | `step-ca`, PostgreSQL, nginx (AIA / CRL / reverse proxy) and the dashboard |
-| [`BUILD/`](BUILD/) | Dockerfiles: the dashboard, and `step-ca` + `step` built with ML-DSA support; pinned requirements |
+| [`BUILD/`](BUILD/) | Dockerfile of the dashboard; pinned requirements |
 | [`volumes/app/`](volumes/app/) | The dashboard (Flask): certificates, issuance, revocation, sign-in and MFA, tests |
 | [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md) | What the platform does and how to read the results |
 | [`docs/`](docs/) | [Operations](docs/OPERATIONS.md), screenshots |
@@ -43,7 +43,7 @@ Prerequisites: Docker with Compose v2, Bash, OpenSSL, and a DNS name pointing to
 
 ```bash
 git clone https://github.com/GuyGuy-59/StepCA-Control.git && cd StepCA-Control
-bash init-ca.sh pki.example.com      # creates .env, builds step-ca (a few minutes the first time), generates the PKI
+bash init-ca.sh pki.example.com      # creates .env, pulls step-ca, generates the PKI
 docker compose up -d --build         # https://pki.example.com:8443/ (nginx certificate issued by the PKI)
 docker compose logs pki-dashboard | grep "default dashboard user"    # the admin password, printed once
 ```

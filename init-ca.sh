@@ -71,7 +71,7 @@ INT_SUBJECT="Smallstep CA UI Intermediate CA"
 PROVISIONER_NAME="jwk"
 ROOT_VALIDITY="175320h"        # ~20 years
 INT_VALIDITY="87660h"          # ~10 years
-STEP_IMAGE="smallstep-ca-pqc:local"   # built from BUILD/step-ca.Dockerfile (has ML-DSA)
+STEP_IMAGE="smallstep/step-ca:latest"   # >= 0.31.0 (ML-DSA support)
 
 STEP_DIR="./volumes/stepca"    # mounted into containers as /home/step
 SECRETS_DIR="./secrets"
@@ -86,8 +86,8 @@ die()  { echo "$(c '1;31' '[x]') $*" >&2; exit 1; }
 # ---- Preconditions ---------------------------------------------------------
 command -v docker >/dev/null || die "docker not found in PATH."
 docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon."
-info "Building the step-ca image (first run compiles step-ca, takes a few minutes)…"
-docker compose build pki >/dev/null || die "docker compose build pki failed."
+info "Pulling the step-ca image…"
+docker pull "$STEP_IMAGE" >/dev/null || die "docker pull $STEP_IMAGE failed."
 
 # Offline vault for the root key + its password. NOT needed by the running CA;
 # move it off this host after backup. Defined here so run_step can mount it.

@@ -162,7 +162,7 @@ Supported key algorithms:
 * RSA 8192 (key generation takes several seconds)
 * ML-DSA-44 / 65 / 87 (post-quantum, **opt-in**, see below)
 
-ML-DSA options appear when `PQC_ENABLED=true` in `.env` (the default with the bundled ML-DSA-capable step-ca,
+ML-DSA options appear when `PQC_ENABLED=true` in `.env` (the default with step-ca ≥ 0.31.0,
 see [How it works](../HOW_IT_WORKS.md#4-post-quantum-ml-dsa)). PKCS#12 cannot hold ML-DSA keys, so no `.p12` is offered
 for them.
 

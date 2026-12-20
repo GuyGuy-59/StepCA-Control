@@ -24,7 +24,7 @@ The four services (`docker-compose.yml`):
 
 | Service | Role |
 |---------|------|
-| `pki` | `step-ca`, built with ML-DSA support ([`BUILD/step-ca.Dockerfile`](BUILD/step-ca.Dockerfile)). Signs, revokes, publishes the CRL. Stores everything in PostgreSQL. |
+| `pki` | `step-ca` (official image, ≥ 0.31.0 for ML-DSA). Signs, revokes, publishes the CRL. Stores everything in PostgreSQL. |
 | `pki-db` | PostgreSQL: the certificates and revocations of `step-ca`, plus the dashboard's own tables (users, session key). |
 | `pki-http` | nginx. Port 80: `/intermediate_ca.crt` (AIA), `/intermediate_ca.crl` (CRL, proxied from `step-ca`), the ACME challenge, and a redirect to HTTPS. Port 8443 (`DASHBOARD_HTTPS_PORT`): the dashboard, with a certificate **issued by this PKI** (see section 9). |
 | `pki-dashboard` | The Flask application in [`volumes/app/`](volumes/app/). It never touches the CA keys: it talks to `step-ca` over its HTTP API. |
@@ -79,9 +79,8 @@ Browser ◀─ certificate, chain, private key, .p12 (not for ML-DSA) ◀──�
 
 ## 4. Post-quantum (ML-DSA)
 
-No released `step-ca` (latest: 0.30.2) signs ML-DSA certificates. Support is on `master` and needs Go ≥ 1.27, so
-`BUILD/step-ca.Dockerfile` builds `step-ca` and the `step` CLI from **pinned refs** on top of the official image. It is
-the default in `docker-compose.yml`; the stock image is kept as a commented line (then set `PQC_ENABLED=false`).
+`step-ca` signs ML-DSA certificates since **0.31.0**, so the official `smallstep/step-ca:latest` image is used as is.
+If you pin an older image (≤ 0.30.2), set `PQC_ENABLED=false`.
 
 | What | How | Notes |
 |------|-----|-------|

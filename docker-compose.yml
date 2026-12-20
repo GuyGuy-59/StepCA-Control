@@ -20,14 +20,8 @@ services:
       retries: 5
 
   pki:
-    # step-ca with ML-DSA (post-quantum) support, built from pinned sources.
-    build:
-      context: ./BUILD
-      dockerfile: step-ca.Dockerfile
-    image: smallstep-ca-pqc:local
-    # Stock image (no ML-DSA): uncomment this line, comment the build/image above,
-    # and set PQC_ENABLED=false in .env.
-    # image: smallstep/step-ca:latest
+    # Official image; ML-DSA (post-quantum) is supported since step-ca 0.31.0.
+    image: smallstep/step-ca:latest
     hostname: pki
     container_name: pki
     user: "0:0"
