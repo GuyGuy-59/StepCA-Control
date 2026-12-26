@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import re
 import secrets
@@ -12,6 +13,8 @@ import config
 import mfa
 import models
 import services
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 from flask import (
     Blueprint,
     Response,
@@ -35,8 +38,10 @@ MAX_SANS = 50
 MAX_P12_PASSWORD = 256
 MAX_SERIAL = 64
 MFA_WAIT = 300          # seconds to type the second factor after the password
+MIN_PASSWORD = 12
+MAX_PASSWORD = 256
 # Pages a signed-in user may reach while MFA_REQUIRED forces the enrolment.
-_ALLOWED_DURING_SETUP = frozenset({"main.account", "main.account_mfa", "main.logout"})
+_ALLOWED_DURING_SETUP = frozenset({"main.account", "main.account_mfa", "main.account_password", "main.logout"})
 
 INTERMEDIATE_CA_CRT_PATH = "/secrets/intermediate_ca.crt"
 
@@ -81,6 +86,10 @@ def _safe_next(target: str) -> str:
     return url_for("main.index")
 
 
+def _valid_serial(serial: str) -> bool:
+    return 0 < len(serial) <= MAX_SERIAL and all(c in "0123456789abcdefABCDEF" for c in serial)
+
+
 def _json_body() -> dict:
     """The request body as an object, or a 400."""
     data = request.get_json(silent=True)
@@ -107,10 +116,16 @@ def _template_globals():
     return {"csrf_token": _csrf_token}
 
 
+def _password_stamp(username: str) -> str:
+    """Ties a session to the current password: changing it signs out the other sessions."""
+    return hashlib.sha256((models.get_password_hash(username) or "").encode()).hexdigest()[:32]
+
+
 def login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if not session.get("user"):
+        if not session.get("user") or session.get("pw") != _password_stamp(session["user"]):
+            session.pop("user", None)
             if request.path.startswith("/api/"):
                 abort(401)
             return redirect(url_for("main.login", next=request.path))
@@ -128,6 +143,7 @@ def _sign_in(username: str, key: tuple, next_url: str, via: str = ""):
     session.clear()
     session.permanent = True
     session["user"] = username
+    session["pw"] = _password_stamp(username)
     _FAILURES.pop(key, None)
     log.info("login ok user=%s ip=%s%s", username, key[0], f" ({via})" if via else "")
     return redirect(_safe_next(next_url))
@@ -206,6 +222,7 @@ def index():
         revoke_enabled=config.REVOKE_ENABLED,
         issue_enabled=config.ISSUE_ENABLED,
         pqc_enabled=config.PQC_ENABLED,
+        reasons=services.REVOCATION_REASONS,
         user=session.get("user"),
         ca_name=config.CA_DISPLAY_NAME,
     )
@@ -230,18 +247,47 @@ def api_certs():
     return jsonify({"summary": summary, "certs": data})
 
 
+@bp.route("/api/certs/<serial>/download")
+@login_required
+def api_cert_download(serial):
+    """An issued certificate (public part only, the key is never stored), alone or with its chain."""
+    if not _valid_serial(serial):
+        abort(400, "Invalid serial.")
+    der = models.get_certificate_der(serial)
+    if der is None:
+        abort(404, "Certificate not found.")
+    cert = x509.load_der_x509_certificate(der)
+    body = cert.public_bytes(serialization.Encoding.PEM)
+    name = serial
+    if request.args.get("chain"):
+        f = Path(INTERMEDIATE_CA_CRT_PATH)
+        if not f.is_file():
+            abort(404, "Intermediate CA certificate not found.")
+        intermediate = f.read_bytes()
+        if x509.load_pem_x509_certificate(intermediate).subject != cert.issuer:
+            abort(409, "This certificate was not issued by the current intermediate CA.")
+        body += intermediate
+        name += "-chain"
+    # The serial is validated above: the file name cannot inject anything into the header.
+    return Response(body, mimetype="application/x-pem-file",
+                    headers={"Content-Disposition": f"attachment; filename={name}.crt"})
+
+
 @bp.route("/api/revoke", methods=["POST"])
 @login_required
 def api_revoke():
     if not config.REVOKE_ENABLED:
         abort(403, "Revocation is disabled (no JWK provisioner key, see init-ca.sh).")
-    serial = _json_body().get("serial")
+    data = _json_body()
+    serial = data.get("serial")
     serial = serial.strip() if isinstance(serial, str) else ""
-    if (not serial or len(serial) > MAX_SERIAL
-            or not all(c in "0123456789abcdefABCDEF" for c in serial)):
+    if not _valid_serial(serial):
         abort(400, "Invalid serial.")
-    ok, message = services.revoke_via_api(serial)
-    log.info("revoke user=%s serial=%s ok=%s", session.get("user"), serial, ok)
+    reason = data.get("reason", 0)
+    if type(reason) is not int or reason not in services.REVOCATION_REASONS:
+        abort(400, "Invalid revocation reason.")
+    ok, message = services.revoke_via_api(serial, reason)
+    log.info("revoke user=%s serial=%s reason=%d ok=%s", session.get("user"), serial, reason, ok)
     if ok:
         return jsonify({"ok": True, "message": message})
     return jsonify({"ok": False, "error": message}), 500
@@ -256,13 +302,15 @@ def api_issue():
     cn = data.get("cn")
     cn = cn.strip() if isinstance(cn, str) else ""
     raw_sans = data.get("sans") or []
-    key_type = data.get("key_type") or "ec256"
+    key_type = data.get("key_type") or services.DEFAULT_KEY_TYPE
     cert_type = data.get("cert_type") or "server"
     p12_password = data.get("p12_password") or ""
+    validity = data.get("validity") or services.DEFAULT_VALIDITY
     if (not isinstance(raw_sans, list) or len(raw_sans) > MAX_SANS
             or not all(isinstance(s, str) for s in raw_sans)
             or not isinstance(key_type, str) or not isinstance(cert_type, str)
-            or not isinstance(p12_password, str) or len(p12_password) > MAX_P12_PASSWORD):
+            or not isinstance(p12_password, str) or len(p12_password) > MAX_P12_PASSWORD
+            or not isinstance(validity, str)):
         abort(400, "Invalid request.")
     sans = [s.strip() for s in raw_sans if s.strip()]
 
@@ -278,8 +326,12 @@ def api_issue():
     if cert_type not in ("server", "client"):
         abort(400, "Invalid certificate type.")
 
-    ok, result = services.issue_certificate(cn, sans, key_type, cert_type, p12_password)
-    log.info("issue user=%s cn=%s key=%s type=%s ok=%s", session.get("user"), cn, key_type, cert_type, ok)
+    if validity not in services.VALIDITY:
+        abort(400, "Invalid validity period.")
+
+    ok, result = services.issue_certificate(cn, sans, key_type, cert_type, p12_password, validity)
+    log.info("issue user=%s cn=%s key=%s type=%s validity=%s ok=%s",
+             session.get("user"), cn, key_type, cert_type, validity, ok)
     if ok:
         return jsonify({"ok": True, **result})
     return jsonify({"ok": False, "error": result}), 500
@@ -329,7 +381,7 @@ def _account_page(**extra):
     context = {"mfa_setup": None, "recovery_codes": None, **extra}
     return render_template(
         "account.html", user=session["user"], mfa_enabled=state["enabled"], mfa_left=len(state["recovery"]),
-        mfa_required=mfa.required_for(), **context,
+        mfa_required=mfa.required_for(), min_password=MIN_PASSWORD, **context,
     )
 
 
@@ -357,6 +409,36 @@ def _second_factor_ok(username: str, code: str) -> bool:
         return True
     _FAILURES[key].append(time.monotonic())
     return False
+
+
+@bp.route("/account/password", methods=["POST"])
+@login_required
+def account_password():
+    """Change one's own password: current password, plus a code when two-factor authentication is on."""
+    _check_csrf()
+    user = session["user"]
+    current = request.form.get("current", "")
+    new, confirm = request.form.get("new", ""), request.form.get("confirm", "")
+    key = ("password", user.lower())
+    if not MIN_PASSWORD <= len(new) <= MAX_PASSWORD:
+        flash(f"The new password needs {MIN_PASSWORD} to {MAX_PASSWORD} characters.", "error")
+    elif new != confirm:
+        flash("The two new passwords differ.", "error")
+    elif _is_throttled(key):
+        flash("Too many attempts, try again later.", "error")
+    elif not check_password_hash(models.get_password_hash(user) or _DUMMY_HASH, current):
+        _FAILURES[key].append(time.monotonic())
+        log.warning("password change refused user=%s ip=%s", user, request.remote_addr)
+        flash("Current password or code is wrong.", "error")
+    elif models.mfa_state(user)["enabled"] and not _second_factor_ok(user, request.form.get("code", "")):
+        flash("Current password or code is wrong.", "error")
+    else:
+        models.set_password(user, generate_password_hash(new))
+        session["pw"] = _password_stamp(user)
+        _FAILURES.pop(key, None)
+        log.info("password changed user=%s ip=%s", user, request.remote_addr)
+        flash("Password changed. Your other sessions are signed out.", "ok")
+    return redirect(url_for("main.account"))
 
 
 @bp.route("/account/mfa", methods=["POST"])

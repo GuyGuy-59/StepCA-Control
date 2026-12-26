@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Smallstep CA UI — Account</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<script src="{{ url_for('static', filename='theme.js') }}"></script>
 </head>
 <body>
 <div class="wrap">
@@ -12,8 +13,9 @@
     <h1>Smallstep&nbsp;<span>CA UI</span></h1>
     <span class="spacer"></span>
     <span class="user">{{ user }}</span>
-    <a class="ca-dl" href="{{ url_for('main.index') }}">Certificates</a>
-    <a class="logout" href="{{ url_for('main.logout') }}">Sign out</a>
+    <a class="hbtn accent" href="{{ url_for('main.index') }}">Certificates</a>
+    <button type="button" class="hbtn" data-theme-toggle title="Switch between light and dark">Theme</button>
+    <a class="hbtn danger" href="{{ url_for('main.logout') }}">Sign out</a>
   </header>
 
   <main class="account">
@@ -76,6 +78,26 @@
         <button type="submit">Set up</button>
       </form>
       {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Password</h2>
+      <p class="hint">At least {{ min_password }} characters. Your other sessions are signed out.</p>
+      <form method="post" action="{{ url_for('main.account_password') }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="text" name="username" value="{{ user }}" autocomplete="username" hidden>
+        <label for="pw-current">Current password</label>
+        <input type="password" id="pw-current" name="current" autocomplete="current-password" required>
+        <label for="pw-new">New password</label>
+        <input type="password" id="pw-new" name="new" autocomplete="new-password" minlength="{{ min_password }}" maxlength="256" required>
+        <label for="pw-confirm">New password, again</label>
+        <input type="password" id="pw-confirm" name="confirm" autocomplete="new-password" minlength="{{ min_password }}" maxlength="256" required>
+        {% if mfa_enabled %}
+        <label for="pw-code">Code of your app (or a recovery code)</label>
+        <input type="text" id="pw-code" name="code" autocomplete="one-time-code" maxlength="20" required>
+        {% endif %}
+        <button type="submit">Change password</button>
+      </form>
     </section>
   </main>
 </div>

@@ -4,9 +4,11 @@ socket) to revoke and issue certificates, both via the "jwk" provisioner.
 """
 
 import base64
+import io
 import json
 import time
 import uuid
+import zipfile
 
 import requests
 from cryptography import x509
@@ -28,10 +30,9 @@ from cryptography.x509.oid import NameOID
 # collide with a *real* extension in a CSR we generate ourselves.
 CERT_TYPE_OID = x509.ObjectIdentifier("1.3.6.1.4.1.99999.1.1")
 
-# Key types offered for issuance. RSA below 4096 bits is deliberately excluded.
+# Key types offered for issuance. RSA below 4096 bits and EC P-256 are deliberately excluded.
+DEFAULT_KEY_TYPE = "ec384"
 KEY_TYPES = {
-    # nosemgrep: insufficient-ec-key-size -- P-256 is offered on purpose for client compatibility
-    "ec256": lambda: ec.generate_private_key(ec.SECP256R1()),
     "ec384": lambda: ec.generate_private_key(ec.SECP384R1()),
     "ec521": lambda: ec.generate_private_key(ec.SECP521R1()),
     "rsa4096": lambda: rsa.generate_private_key(public_exponent=65537, key_size=4096),
@@ -48,6 +49,22 @@ if mldsa is not None:
         "mldsa87": lambda: mldsa.MLDSA87PrivateKey.generate(),
     })
     _MLDSA_PRIVATE = (mldsa.MLDSA44PrivateKey, mldsa.MLDSA65PrivateKey, mldsa.MLDSA87PrivateKey)
+
+
+# Lifetimes offered by the dashboard, as step-ca durations. All fit the claims init-ca.sh writes
+# for the "jwk" provisioner (24h to 43800h).
+VALIDITY = {"30d": "720h", "90d": "2160h", "1y": "8760h", "2y": "17520h"}
+DEFAULT_VALIDITY = "2y"
+
+# RFC 5280 reason codes offered at revocation ("certificateHold" is left out: step-ca cannot lift it).
+REVOCATION_REASONS = {
+    0: "Unspecified",
+    1: "Key compromise",
+    3: "Affiliation changed",
+    4: "Superseded",
+    5: "Cessation of operation",
+    9: "Privilege withdrawn",
+}
 
 
 def _jwk_alg(jwk: dict) -> str:
@@ -86,7 +103,7 @@ def _build_provisioner_token(sub: str, audience_path: str, extra_claims: dict = 
     return jwt.encode(claims, key, algorithm=_jwk_alg(jwk), headers=headers)
 
 
-def revoke_via_api(serial: str) -> tuple:
+def revoke_via_api(serial: str, reason_code: int = 0) -> tuple:
     """Calls step-ca's POST /revoke. Returns (ok, message)."""
     # step-ca's /revoke wants a base-10 or "0x"-prefixed base-16 serial; our
     # serials are plain hex (see `format(cert.serial_number, "x")` in models.py).
@@ -102,7 +119,8 @@ def revoke_via_api(serial: str) -> tuple:
     # This deployment only supports passive revocation (no live OCSP responder):
     # the serial is added to the CRL, and the cert stays valid until clients
     # next refresh it — see ca.json's crl.renewPeriod.
-    payload = {"serial": ca_serial, "ott": token, "reasonCode": 0, "passive": True}
+    payload = {"serial": ca_serial, "ott": token, "reasonCode": reason_code,
+               "reason": REVOCATION_REASONS.get(reason_code, ""), "passive": True}
     try:
         r = requests.post(url, json=payload, verify=config.CA_VERIFY, timeout=15)
     except requests.RequestException as e:
@@ -145,15 +163,24 @@ def _build_pkcs12(key, cert_pem: str, ca_pem: str, cn: str, password: str) -> by
     )
 
 
-def issue_certificate(cn: str, sans: list, key_type: str = "ec256", cert_type: str = "server",
-                       p12_password: str = "") -> tuple:  # nosec B107 - empty = "no .p12 requested"
+def _build_zip(cn: str, files: dict) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for suffix, content in files.items():
+            z.writestr(f"{cn}{suffix}", content)
+    return buf.getvalue()
+
+
+def issue_certificate(cn: str, sans: list, key_type: str = DEFAULT_KEY_TYPE, cert_type: str = "server",
+                       p12_password: str = "",  # nosec B107 - empty = "no .p12 requested"
+                       validity: str = DEFAULT_VALIDITY) -> tuple:
     """
     Generates a keypair + CSR and has step-ca sign it via the "jwk"
     provisioner's HTTP /1.0/sign endpoint (the same flow `step ca certificate`
     uses under the hood). `cert_type` ("server" or "client") steers the leaf
     template's extKeyUsage — see CERT_TYPE_OID above. Returns (ok, result)
     where result is either
-    {"cert_pem": ..., "chain_pem": ..., "key_pem": ..., "p12_b64": ...}
+    {"cert_pem": ..., "chain_pem": ..., "key_pem": ..., "p12_b64": ..., "zip_b64": ...}
     or an error string. `p12_password` protects the bundled PKCS#12 private
     key; an empty string produces an unencrypted (but still valid) bundle.
     """
@@ -161,7 +188,7 @@ def issue_certificate(cn: str, sans: list, key_type: str = "ec256", cert_type: s
     if cn not in sans:
         sans = [cn, *sans]
 
-    key = KEY_TYPES.get(key_type, KEY_TYPES["ec256"])()
+    key = KEY_TYPES.get(key_type, KEY_TYPES[DEFAULT_KEY_TYPE])()
     key_pem = key.private_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PrivateFormat.PKCS8,
@@ -178,7 +205,7 @@ def issue_certificate(cn: str, sans: list, key_type: str = "ec256", cert_type: s
         return False, f"Could not generate token: {e}"
 
     url = f"{config.CA_URL}/1.0/sign"
-    payload = {"csr": csr_pem, "ott": token}
+    payload = {"csr": csr_pem, "ott": token, "notAfter": VALIDITY[validity]}
     try:
         r = requests.post(url, json=payload, verify=config.CA_VERIFY, timeout=15)
     except requests.RequestException as e:
@@ -205,9 +232,15 @@ def issue_certificate(cn: str, sans: list, key_type: str = "ec256", cert_type: s
         except Exception:
             p12_bytes = None
 
+    chain_pem = cert_pem + (ca_pem or "")
+    files = {".crt": cert_pem, "-chain.crt": chain_pem, ".key": key_pem}
+    if p12_bytes:
+        files[".p12"] = p12_bytes
+
     return True, {
         "cert_pem": cert_pem,
-        "chain_pem": cert_pem + (ca_pem or ""),
+        "chain_pem": chain_pem,
         "key_pem": key_pem,
         "p12_b64": base64.b64encode(p12_bytes).decode() if p12_bytes else None,
+        "zip_b64": base64.b64encode(_build_zip(cn, files)).decode(),
     }

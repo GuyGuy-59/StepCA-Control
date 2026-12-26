@@ -155,7 +155,6 @@ Supported certificate types:
 
 Supported key algorithms:
 
-* EC P-256
 * EC P-384
 * EC P-521
 * RSA 4096
@@ -177,6 +176,20 @@ The generated certificate package can include:
 
 Private keys and generated certificate packages are not stored server-side after issuance.
 
+The validity (30 days, 90 days, 1 year, 2 years) is chosen in the form. From a certificate's details you can download
+the certificate or its full chain again, renew it (new key, pre-filled form) or revoke it with a reason.
+
+### Updating the dashboard of an existing deployment
+
+The CA, its database and `ca.json` are unchanged: restart the dashboard only.
+
+```bash
+git pull
+docker compose restart pki-dashboard
+```
+
+Open sessions have to sign in again once.
+
 ## Dashboard Authentication
 
 The dashboard requires authentication.
@@ -197,7 +210,7 @@ docker exec -it pki-dashboard \
   flask --app app create-user <username>
 ```
 
-Passwords are stored as salted password hashes using Werkzeug.
+Passwords are stored as salted password hashes using Werkzeug. Each user can change their own on the *Account* page.
 
 ### Two-factor authentication (TOTP)
 

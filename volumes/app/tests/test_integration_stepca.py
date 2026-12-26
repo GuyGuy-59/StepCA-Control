@@ -18,7 +18,7 @@ URL = os.environ.get("STEPCA_IT_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="STEPCA_IT_URL not set")
 
 EXPECT = {
-    "ec256": ec.EllipticCurvePublicKey, "ec384": ec.EllipticCurvePublicKey,
+    "ec384": ec.EllipticCurvePublicKey,
     "ec521": ec.EllipticCurvePublicKey, "ed25519": ed25519.Ed25519PublicKey,
     "rsa4096": rsa.RSAPublicKey, "rsa8192": rsa.RSAPublicKey,
     "mldsa44": mldsa.MLDSA44PublicKey, "mldsa65": mldsa.MLDSA65PublicKey,
@@ -47,3 +47,21 @@ def test_issue_real_certificate(name):
     assert isinstance(cert.public_key(), EXPECT[name])
     assert cert.subject.rfc4514_string() == f"CN={name}.example.com"
     assert (res["p12_b64"] is None) == name.startswith("mldsa")
+
+
+@pytest.mark.parametrize("validity", sorted(services.VALIDITY))
+def test_real_validity_period(validity):
+    ok, res = services.issue_certificate(f"v{validity}.example.com", [], validity=validity)
+    assert ok, res
+    cert = x509.load_pem_x509_certificate(res["cert_pem"].encode())
+    hours = (cert.not_valid_after_utc - cert.not_valid_before_utc).total_seconds() / 3600
+    assert hours == pytest.approx(int(services.VALIDITY[validity][:-1]), abs=0.1)   # backdate: 1 minute
+
+
+@pytest.mark.parametrize("reason", sorted(services.REVOCATION_REASONS))
+def test_real_revocation_with_reason(reason):
+    ok, res = services.issue_certificate(f"r{reason}.example.com", [])
+    assert ok, res
+    serial = format(x509.load_pem_x509_certificate(res["cert_pem"].encode()).serial_number, "x")
+    ok, message = services.revoke_via_api(serial, reason)
+    assert ok, message

@@ -1,4 +1,4 @@
-"""Key-type policy: RSA below 4096 bits must not be offered or accepted."""
+"""Key-type policy: RSA below 4096 bits and EC P-256 must not be offered or accepted."""
 from pathlib import Path
 from unittest import mock
 
@@ -10,9 +10,9 @@ APP = Path(__file__).resolve().parents[1]
 import routes  # noqa: E402
 import services  # noqa: E402  (config/models are stubbed in conftest.py)
 
-ALLOWED = {"ec256", "ec384", "ec521", "rsa4096", "rsa8192", "ed25519"}
+ALLOWED = {"ec384", "ec521", "rsa4096", "rsa8192", "ed25519"}
 PQC = {"mldsa44", "mldsa65", "mldsa87"}
-REJECTED = ["rsa2048", "rsa3072", "rsa1024", "rsa", "dsa"]
+REJECTED = ["ec256", "rsa2048", "rsa3072", "rsa1024", "rsa", "dsa"]
 
 
 def test_key_type_set_is_exact():
@@ -44,10 +44,12 @@ def client():
     app.secret_key = "test"
     app.register_blueprint(routes.bp)
     c = app.test_client()
-    with c.session_transaction() as s:
-        s["user"] = "tester"
-    with mock.patch.object(routes.config, "ISSUE_ENABLED", True):
-        yield c
+    with mock.patch.object(routes.models, "get_password_hash", return_value="hash"):
+        with c.session_transaction() as s:
+            s["user"] = "tester"
+            s["pw"] = routes._password_stamp("tester")
+        with mock.patch.object(routes.config, "ISSUE_ENABLED", True):
+            yield c
 
 
 def _post(client, key_type):
@@ -73,7 +75,7 @@ def test_api_accepts_allowed_key_types(client, name):
 def test_ui_and_readme_do_not_offer_weak_rsa():
     html = (APP / "templates" / "index.html").read_text()
     readme = (APP.parents[1] / "README.md").read_text()
-    for weak in ("rsa2048", "rsa3072", "RSA 2048", "RSA 3072"):
+    for weak in ("rsa2048", "rsa3072", "RSA 2048", "RSA 3072", "ec256", "EC P-256"):
         assert weak not in html and weak not in readme
     assert "rsa4096" in html and "rsa8192" in html
 
@@ -111,7 +113,7 @@ def test_pqc_issuance_skips_pkcs12():
     """PKCS#12 cannot hold ML-DSA keys: issuance must succeed with p12_b64=None."""
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
-    ca_key = services.KEY_TYPES["ec256"]()
+    ca_key = services.KEY_TYPES["ec384"]()
 
     def fake_post(url, json, **kw):
         csr = x509.load_pem_x509_csr(json["csr"].encode())
@@ -128,7 +130,7 @@ def test_pqc_issuance_skips_pkcs12():
          mock.patch.object(services.requests, "post", side_effect=fake_post):
         ok, res = services.issue_certificate("a.example.com", [], "mldsa65", "server", "pw")
         assert ok and res["p12_b64"] is None and "BEGIN PRIVATE KEY" in res["key_pem"]
-        ok, res = services.issue_certificate("a.example.com", [], "ec256", "server", "pw")
+        ok, res = services.issue_certificate("a.example.com", [], "ec384", "server", "pw")
         assert ok and res["p12_b64"]
 
 

@@ -53,7 +53,7 @@ Three ways, all ending in the same `step-ca` signing:
 
 | Method | For | Default lifetime |
 |--------|-----|------------------|
-| **Dashboard** | Occasional issuance by an administrator (server or client certificate) | 2 years (`jwk` provisioner) |
+| **Dashboard** | Occasional issuance by an administrator (server or client certificate) | 30 days, 90 days, 1 year or 2 years (default), chosen at issuance |
 | **JWK provisioner** (`step ca certificate`) | Scripts, one-off automation, protected by the provisioner password | 2 years |
 | **ACME provisioner** | Automated issuance with standard ACME clients | 90 days |
 
@@ -68,11 +68,16 @@ Browser ─▶ POST /api/issue ─▶ 1. validate the request (names, key type, 
 Browser ◀─ certificate, chain, private key, .p12 (not for ML-DSA) ◀──────────────┘
 ```
 
-* The **private key exists only in this response**: download it, it cannot be retrieved again.
+* The **private key exists only in this response**: download it (all files at once as a `.zip`, or one by one), it
+  cannot be retrieved again. The dashboard asks for confirmation before discarding a key that was not downloaded.
+* The **certificate and its chain** (public part) can be downloaded again at any time from the certificate's details.
+* **Renew** (in the details) pre-fills the form from an existing certificate and creates a new certificate and key; the
+  previous one stays valid until it expires or is revoked. Renewing a certificate with IP or e-mail SANs needs those
+  removed: the dashboard only issues host names.
 * The **leaf template** ([`leaf.tpl.tmpl`](volumes/stepca/config/templates/certs/x509/leaf.tpl.tmpl)) reads the marker
   extension to choose `serverAuth` or `clientAuth`, adds the AIA and CRL URLs, then the marker is dropped (it never
   ends up in the certificate).
-* **Key types**: EC P-256 / P-384 / P-521, Ed25519, RSA 4096 / 8192 (generation takes a few seconds), ML-DSA-44 / 65 / 87.
+* **Key types**: EC P-384 / P-521, Ed25519, RSA 4096 / 8192 (generation takes a few seconds), ML-DSA-44 / 65 / 87.
   RSA below 4096 bits is not offered.
 * **Names**: a certificate name must look like a host name (at least two labels); the dashboard also checks sizes and
   types, the CA checks that the SANs match the token.
@@ -92,7 +97,9 @@ If your clients cannot verify ML-DSA chains, keep `EC-P521` and use ML-DSA only 
 
 ## 5. Revocation and the CRL
 
-Revoking from the dashboard calls `POST /1.0/revoke` on `step-ca` with a one-time token (passive revocation). `step-ca`
+Revoking from the dashboard asks for a reason (unspecified, key compromise, affiliation changed, superseded, cessation
+of operation, privilege withdrawn), recorded in the CRL, then calls `POST /1.0/revoke` on `step-ca` with a one-time
+token (passive revocation). `step-ca`
 adds the serial to the **CRL**, regenerated on each revocation and at least every 6 hours (cached for 24 hours).
 nginx publishes it at `http://<CA_DNS>/intermediate_ca.crl`, and every certificate carries that URL.
 
@@ -107,12 +114,12 @@ with the revocation table. It refreshes every 60 seconds.
 | Status | Meaning |
 |--------|---------|
 | **valid** | Not revoked, more than 30 days left |
-| **expiring** | Not revoked, 30 days or less left |
+| **expiring** | Not revoked, 30 days or less left (a 30-day certificate is "expiring" from the start) |
 | **expired** | Past `notAfter` |
 | **revoked** | In the revocation table (takes precedence over the other statuses) |
 
 Each row shows the common name, SANs, serial, issue and expiry dates, days left, SHA-256 fingerprint, key type
-(`EC-256`, `RSA-4096`, `ML-DSA-65`...), provisioner (`jwk` or `acme`) and whether it is a server or client certificate
+(`EC-384`, `RSA-4096`, `ML-DSA-65`...), provisioner (`jwk` or `acme`) and whether it is a server or client certificate
 (read from the certificate's extended key usage, so it works for any certificate, however issued). If the database is
 unreachable, the dashboard **shows an error rather than listing revoked certificates as valid**.
 
@@ -120,6 +127,8 @@ unreachable, the dashboard **shows an error rather than listing revoked certific
 
 * **Accounts** live in PostgreSQL (salted password hashes). The first start creates `admin` and prints its password
   **once** in the container logs. More users: `flask --app app create-user <name>`.
+* **Password change** on the *Account* page (12 characters minimum, current password, plus a code when two-factor
+  authentication is on). It signs out the other sessions of the account.
 * **Two-factor authentication (TOTP)**, ported from [PyFRC2G](https://github.com/olivierb46/PyFRC2G): enrol on the
   *Account* page (QR code, first code, 10 single-use recovery codes). A code works once, tolerates one 30-second step of
   clock drift and counts in the sign-in throttle. `MFA_REQUIRED=all` makes it mandatory. The secret and the recovery
@@ -193,7 +202,7 @@ Things to know before relying on it:
 
 * No OCSP: revocation is by CRL only.
 * The dashboard shows what `step-ca` stored; certificates issued by other CAs are not listed.
-* Passive revocation only; no certificate renewal screen (use `step ca renew` or ACME).
-* ML-DSA depends on a `step-ca` build from `master`, not a release, and on clients that understand ML-DSA chains.
+* Passive revocation only; renewal from the dashboard is manual (automate it with `step ca renew` or ACME).
+* ML-DSA needs `step-ca` 0.31.0 or later, and clients that understand ML-DSA chains.
 * No roles: every signed-in user can issue and revoke.
 * Single-file bind mounts need `init-ca.sh` to have run before `docker compose up`.

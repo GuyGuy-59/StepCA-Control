@@ -44,6 +44,7 @@ class CertInfo:
     revoked_at: Optional[str] = None
     provisioner: Optional[str] = None
     cert_type: Optional[str] = None
+    revocation_reason: Optional[int] = None
 
 
 def db_connect():
@@ -100,6 +101,11 @@ def get_password_hash(username: str) -> Optional[str]:
         )
         row = cur.fetchone()
     return row[0] if row else None
+
+
+def set_password(username: str, password_hash: str):
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE dashboard_users SET password_hash = %s WHERE username = %s", (password_hash, username))
 
 
 def upsert_user(username: str, password_hash: str):
@@ -200,6 +206,8 @@ def _parse_pem(pem_bytes: bytes, revoked_serials: dict) -> Optional[CertInfo]:
     now = dt.datetime.now(dt.timezone.utc)
     days_left = (not_after - now).days
 
+    revocation = revoked_serials.get(serial.lower()) or {}
+
     if serial.lower() in revoked_serials:
         status = "revoked"
     elif not_after < now:
@@ -223,7 +231,8 @@ def _parse_pem(pem_bytes: bytes, revoked_serials: dict) -> Optional[CertInfo]:
         fingerprint_sha256=parsed["fingerprint_sha256"],
         key_type=parsed["key_type"],
         cert_type=parsed["cert_type"],
-        revoked_at=revoked_serials.get(serial.lower()),
+        revoked_at=revocation.get("at"),
+        revocation_reason=revocation.get("reason"),
         provisioner=parsed["provisioner"],
     )
 
@@ -262,16 +271,17 @@ def _load_revoked() -> dict:
                                     else str(rec[k]).lower().removeprefix("0x")
                                 )
                                 break
-                        when = None
+                        when, reason = None, None
                         if "nvalue" in rec and rec["nvalue"]:
-                            # nvalue is a JSON blob: {"RevokedAt": "...", ...}
+                            # nvalue is a JSON blob: {"RevokedAt": "...", "ReasonCode": 1, ...}
                             v = rec["nvalue"]
                             if isinstance(v, memoryview):
                                 v = v.tobytes()
                             if isinstance(v, bytes):
                                 v = v.decode(errors="ignore")
                             try:
-                                when = json.loads(v).get("RevokedAt")
+                                info = json.loads(v)
+                                when, reason = info.get("RevokedAt"), info.get("ReasonCode")
                             except (ValueError, AttributeError):
                                 pass
                         if when is None:
@@ -280,7 +290,7 @@ def _load_revoked() -> dict:
                                     when = str(rec[k])
                                     break
                         if serial:
-                            revoked[serial] = when
+                            revoked[serial] = {"at": when, "reason": reason}
                     break
                 except psycopg2.errors.UndefinedTable:
                     conn.rollback()   # try the next known table name
@@ -289,6 +299,15 @@ def _load_revoked() -> dict:
         # Database unreachable: surface it rather than show revoked certificates as valid.
         raise
     return revoked
+
+
+def get_certificate_der(serial: str) -> Optional[bytes]:
+    """The stored (public) certificate of a hex serial, as step-ca wrote it, or None."""
+    nkey = str(int(serial, 16)).encode()
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT nvalue FROM x509_certs WHERE nkey = %s", (psycopg2.Binary(nkey),))
+        row = cur.fetchone()
+    return bytes(row[0]) if row else None
 
 
 def load_certs() -> list:

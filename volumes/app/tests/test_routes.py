@@ -28,6 +28,7 @@ def client(app, users):
     c = app.test_client()
     with c.session_transaction() as s:
         s["user"] = "tester"
+        s["pw"] = routes._password_stamp("tester")
     with mock.patch.object(routes.config, "ISSUE_ENABLED", True), \
          mock.patch.object(routes.config, "REVOKE_ENABLED", True), \
          mock.patch.object(routes.config, "PQC_ENABLED", True):
@@ -43,6 +44,9 @@ class FakeUsers:
 
     def get_password_hash(self, username):
         return self.hashes.get(username)
+
+    def set_password(self, username, password_hash):
+        self.hashes[username] = password_hash
 
     def mfa_state(self, username):
         return dict(self.mfa.get(username) or {"enabled": False, "secret": "", "last": 0, "recovery": []})
@@ -84,7 +88,8 @@ def _login(c, user="alice", pw="secret", next_url=""):
 def users():
     fake = FakeUsers()
     with mock.patch.multiple(
-        routes.models, get_password_hash=fake.get_password_hash, mfa_state=fake.mfa_state,
+        routes.models, get_password_hash=fake.get_password_hash, set_password=fake.set_password,
+        mfa_state=fake.mfa_state,
         begin_totp=fake.begin_totp, enable_totp=fake.enable_totp, set_recovery=fake.set_recovery,
         disable_totp=fake.disable_totp, use_totp_step=fake.use_totp_step,
     ):

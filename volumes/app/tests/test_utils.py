@@ -26,7 +26,7 @@ def _pem(cert):
 
 
 @pytest.mark.parametrize("name,expected", [
-    ("ec256", "EC-256"), ("rsa4096", "RSA-4096"), ("ed25519", "Ed25519"),
+    ("ec384", "EC-384"), ("rsa4096", "RSA-4096"), ("ed25519", "Ed25519"),
     ("mldsa44", "ML-DSA-44"), ("mldsa65", "ML-DSA-65"), ("mldsa87", "ML-DSA-87"),
 ])
 def test_key_type_labels(name, expected):
@@ -35,13 +35,13 @@ def test_key_type_labels(name, expected):
 
 
 def test_basic_fields():
-    info = utils.parse_certificate(_pem(_cert(services.KEY_TYPES["ec256"]())))
+    info = utils.parse_certificate(_pem(_cert(services.KEY_TYPES["ec384"]())))
     assert info["subject_cn"] == "host.example.com" and info["sans"] == ["host.example.com"]
     assert info["serial"] == "abc"
 
 
 def test_certificate_without_cn_falls_back_to_san():
-    info = utils.parse_certificate(_pem(_cert(services.KEY_TYPES["ec256"](), cn=None)))
+    info = utils.parse_certificate(_pem(_cert(services.KEY_TYPES["ec384"](), cn=None)))
     assert info["subject_cn"] == "host.example.com"
 
 

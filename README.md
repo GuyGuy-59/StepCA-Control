@@ -7,10 +7,10 @@ JWK provisioners, CRL), Docker Compose runs it.
 | Feature | |
 |---------|---|
 | **Two-tier CA** | Root key kept offline, Intermediate online; EC, or **post-quantum ML-DSA** |
-| **Issuance** | Dashboard (server / client certificates), JWK provisioner (CLI), ACME (automation) |
-| **Key types** | EC P-256 / P-384 / P-521, Ed25519, RSA 4096 / 8192, ML-DSA-44 / 65 / 87 |
+| **Issuance** | Dashboard (server / client certificates, 30 days to 2 years, renewal), JWK provisioner (CLI), ACME (automation) |
+| **Key types** | EC P-384 / P-521, Ed25519, RSA 4096 / 8192, ML-DSA-44 / 65 / 87 |
 | **Inventory** | Every certificate with status (valid, expiring, expired, revoked), SANs, fingerprint, key type |
-| **Revocation** | From the dashboard, published in a CRL over HTTP |
+| **Revocation** | From the dashboard, with a reason, published in a CRL over HTTP |
 | **Dashboard sign-in** | Password + optional **two-factor authentication (TOTP)** with recovery codes, throttling, audit log |
 | **Distribution** | AIA (`/intermediate_ca.crt`) and CRL (`/intermediate_ca.crl`) served by nginx |
 | **HTTPS dashboard** | nginx gets and renews **its own certificate from this PKI** with its ACME module |

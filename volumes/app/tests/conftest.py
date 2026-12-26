@@ -15,6 +15,6 @@ def _unavailable(*_args, **_kwargs):
 # A plain module (not a MagicMock): patch.object restores attributes of a MagicMock badly.
 models = types.ModuleType("models")
 for _name in ("get_password_hash", "upsert_user", "load_certs", "migrate", "mfa_state", "begin_totp",
-              "enable_totp", "set_recovery", "disable_totp", "use_totp_step"):
+              "enable_totp", "set_recovery", "disable_totp", "use_totp_step", "set_password", "get_certificate_der"):
     setattr(models, _name, _unavailable)
 sys.modules["models"] = models

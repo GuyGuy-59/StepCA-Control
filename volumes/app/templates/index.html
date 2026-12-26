@@ -5,126 +5,183 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Smallstep CA UI — Certificates</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<script src="{{ url_for('static', filename='theme.js') }}"></script>
 </head>
 <body>
 <div class="wrap">
-  <div class="sticky-top">
-    <header>
-      <h1>Smallstep&nbsp;<span>CA UI</span></h1>
-      <span class="ca">{{ ca_name }} · step-ca</span>
-      <span class="spacer"></span>
-      <span class="user">{{ user }}</span>
-      <a class="ca-dl" href="{{ url_for('main.api_ca_cert') }}" download>Download CA cert</a>
-      <button class="refresh" id="refresh">Refresh</button>
-      <a class="logout" href="{{ url_for('main.account') }}">Account</a>
-      <a class="logout" href="{{ url_for('main.logout') }}">Sign out</a>
-    </header>
+  <header>
+    <h1>Smallstep&nbsp;<span>CA UI</span></h1>
+    <span class="ca">{{ ca_name }} · step-ca</span>
+    <span class="spacer"></span>
+    <span class="user">{{ user }}</span>
+    <a class="hbtn accent" href="{{ url_for('main.api_ca_cert') }}" download>Download CA cert</a>
+    <button type="button" class="hbtn" id="refresh">Refresh</button>
+    <button type="button" class="hbtn" data-theme-toggle title="Switch between light and dark">Theme</button>
+    <a class="hbtn" href="{{ url_for('main.account') }}">Account</a>
+    <a class="hbtn danger" href="{{ url_for('main.logout') }}">Sign out</a>
+  </header>
 
-    <div class="summary" id="summary">
-      <div class="cell valid"><div class="n" data-k="valid">–</div><div class="k">Valid</div></div>
-      <div class="cell expiring"><div class="n" data-k="expiring">–</div><div class="k">Expiring soon</div></div>
-      <div class="cell expired"><div class="n" data-k="expired">–</div><div class="k">Expired</div></div>
-      <div class="cell revoked"><div class="n" data-k="revoked">–</div><div class="k">Revoked</div></div>
-    </div>
+  <div class="summary" id="summary" role="group" aria-label="Filter by status">
+    <button type="button" class="cell valid" data-f="valid" aria-pressed="false"><span class="n" data-k="valid">–</span><span class="k">Valid</span></button>
+    <button type="button" class="cell expiring" data-f="expiring" aria-pressed="false"><span class="n" data-k="expiring">–</span><span class="k">Expiring soon</span></button>
+    <button type="button" class="cell expired" data-f="expired" aria-pressed="false"><span class="n" data-k="expired">–</span><span class="k">Expired</span></button>
+    <button type="button" class="cell revoked" data-f="revoked" aria-pressed="false"><span class="n" data-k="revoked">–</span><span class="k">Revoked</span></button>
+  </div>
 
-    <div class="filters">
-      <input type="search" id="search" placeholder="cn, san, serial…" autocomplete="off">
-      <span class="chip valid on"    data-f="valid"><span class="dot"></span>valid</span>
-      <span class="chip expiring on" data-f="expiring"><span class="dot"></span>expiring</span>
-      <span class="chip expired on"  data-f="expired"><span class="dot"></span>expired</span>
-      <span class="chip revoked on"  data-f="revoked"><span class="dot"></span>revoked</span>
-      <span class="spacer"></span>
-      {% if issue_enabled %}<button class="issue" id="issueBtn">Issue certificate</button>{% endif %}
-    </div>
+  <div class="filters">
+    <input type="search" id="search" placeholder="cn, san, serial, fingerprint…" autocomplete="off" aria-label="Search">
+    <select id="fType" aria-label="Certificate type">
+      <option value="">All types</option>
+      <option value="server">Server</option>
+      <option value="client">Client</option>
+    </select>
+    <select id="fProvisioner" aria-label="Provisioner"><option value="">All provisioners</option></select>
+    <select id="fKey" aria-label="Key type"><option value="">All key types</option></select>
+    <select id="sort" aria-label="Sort by">
+      <option value="expiry">Sort: expiry, soonest first</option>
+      <option value="expiry-desc">Sort: expiry, latest first</option>
+      <option value="issued">Sort: newest issued</option>
+      <option value="name">Sort: name</option>
+    </select>
+    <span class="spacer"></span>
+    <button type="button" class="btn" id="exportCsv">Export CSV</button>
+    {% if issue_enabled %}<button type="button" class="btn primary" id="issueBtn">Issue certificate</button>{% endif %}
   </div>
 
   <div class="list" id="list">
     <div class="empty">Loading certificates…</div>
   </div>
 
-  <div class="foot" id="foot"></div>
-</div>
-
-<div class="modal-backdrop" id="modalBackdrop">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <div class="modal-head">
-      <h2 id="modalTitle">—</h2>
-      <button class="modal-close" id="modalClose" aria-label="Close" type="button">&times;</button>
-    </div>
-    <div class="modal-body" id="modalBody"></div>
+  <div class="foot">
+    <span id="foot"></span>
+    <span class="pager" id="pager" hidden>
+      <button type="button" class="btn small" id="prevPage">Previous</button>
+      <span id="pageInfo"></span>
+      <button type="button" class="btn small" id="nextPage">Next</button>
+    </span>
   </div>
 </div>
 
-{% if issue_enabled %}
-<div class="modal-backdrop" id="issueBackdrop">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="issueTitle">
-    <div class="modal-head">
-      <h2 id="issueTitle">Issue certificate</h2>
-      <button class="modal-close" id="issueClose" aria-label="Close" type="button">&times;</button>
-    </div>
-    <div class="modal-body">
-      <form class="issue-form" id="issueForm">
-        <label for="issueCertType">Certificate type</label>
-        <select id="issueCertType" name="cert_type">
-          <option value="server" selected>Server (TLS server auth)</option>
-          <option value="client">Client (TLS client auth)</option>
-        </select>
-
-        <label for="issueCn">Common Name</label>
-        <input type="text" id="issueCn" name="cn" placeholder="host.example.com" autocomplete="off" required>
-
-        <label for="issueSans">Subject Alternative Names <span class="hint">(comma-separated, optional — defaults to the CN)</span></label>
-        <input type="text" id="issueSans" name="sans" placeholder="host.example.com, alt.example.com" autocomplete="off">
-
-        <label for="issueKeyType">Key type</label>
-        <select id="issueKeyType" name="key_type">
-          <option value="ec256" selected>EC P-256</option>
-          <option value="ec384">EC P-384</option>
-          <option value="ec521">EC P-521</option>
-          <option value="rsa4096">RSA 4096</option>
-          <option value="rsa8192">RSA 8192 (slow)</option>
-          <option value="ed25519">Ed25519</option>
-          {% if pqc_enabled %}
-          <option value="mldsa44">ML-DSA-44 (post-quantum)</option>
-          <option value="mldsa65">ML-DSA-65 (post-quantum)</option>
-          <option value="mldsa87">ML-DSA-87 (post-quantum)</option>
-          {% endif %}
-        </select>
-
-        <label for="issueP12Password">PKCS#12 password <span class="hint">(optional — protects the .p12 bundle's private key)</span></label>
-        <input type="password" id="issueP12Password" name="p12_password" autocomplete="new-password">
-
-        <div class="issue-actions">
-          <button type="submit" id="issueSubmit">Issue</button>
-        </div>
-        <p class="hint">The private key is generated on the server for this request only and never
-        stored — download it below, it cannot be retrieved again.</p>
-
-        <div class="issue-downloads" id="issueResult">
-          <a href="#" id="dlCert" class="dl-link">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
-            Certificate
-          </a>
-          <a href="#" id="dlChain" class="dl-link">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-            Full chain
-          </a>
-          <a href="#" id="dlKey" class="dl-link">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-            Private key
-          </a>
-          <a href="#" id="dlP12" class="dl-link">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            PKCS#12
-          </a>
-        </div>
-      </form>
+<dialog class="modal" id="detailDialog" aria-labelledby="modalTitle">
+  <div class="modal-head">
+    <h2 id="modalTitle">—</h2>
+    <button class="modal-close" data-close aria-label="Close" type="button">&times;</button>
+  </div>
+  <div class="modal-body">
+    <div id="modalBody"></div>
+    <div class="modal-actions">
+      <a class="btn" id="detailCert" href="#" download>Download certificate</a>
+      <a class="btn" id="detailChain" href="#" download>Download full chain</a>
+      <span class="spacer"></span>
+      {% if issue_enabled %}<button type="button" class="btn" id="detailRenew">Renew</button>{% endif %}
+      {% if revoke_enabled %}<button type="button" class="btn danger" id="detailRevoke">Revoke</button>{% endif %}
     </div>
   </div>
-</div>
+</dialog>
+
+{% if revoke_enabled %}
+<dialog class="modal narrow" id="revokeDialog" aria-labelledby="revokeTitle">
+  <div class="modal-head">
+    <h2 id="revokeTitle">Revoke certificate</h2>
+    <button class="modal-close" data-close aria-label="Close" type="button">&times;</button>
+  </div>
+  <div class="modal-body">
+    <form class="stack" id="revokeForm">
+      <p>You are about to revoke <strong id="revokeName"></strong><br><span class="mono dim" id="revokeSerial"></span></p>
+      <label for="revokeReason">Reason</label>
+      <select id="revokeReason">
+        {% for code, label in reasons.items() %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+      </select>
+      <p class="hint">Revocation cannot be undone. Clients refuse the certificate once they refresh the CRL.</p>
+      <div class="modal-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn danger" id="revokeSubmit">Revoke</button>
+      </div>
+    </form>
+  </div>
+</dialog>
 {% endif %}
 
-<div class="toast" id="toast"></div>
+{% if issue_enabled %}
+<dialog class="modal" id="issueDialog" aria-labelledby="issueTitle">
+  <div class="modal-head">
+    <h2 id="issueTitle">Issue certificate</h2>
+    <button class="modal-close" id="issueClose" aria-label="Close" type="button">&times;</button>
+  </div>
+  <div class="modal-body">
+    <form class="stack" id="issueForm">
+      <p class="notice" id="renewNote" hidden></p>
+
+      <label for="issueCertType">Certificate type</label>
+      <select id="issueCertType" name="cert_type">
+        <option value="server" selected>Server (TLS server auth)</option>
+        <option value="client">Client (TLS client auth)</option>
+      </select>
+
+      <label for="issueCn">Common Name</label>
+      <input type="text" id="issueCn" name="cn" placeholder="host.example.com" autocomplete="off" required>
+
+      <label for="issueSans">Subject Alternative Names <span class="hint">(comma-separated, optional — defaults to the CN)</span></label>
+      <input type="text" id="issueSans" name="sans" placeholder="host.example.com, alt.example.com" autocomplete="off">
+
+      <label for="issueKeyType">Key type</label>
+      <select id="issueKeyType" name="key_type">
+        <option value="ec384" selected>EC P-384</option>
+        <option value="ec521">EC P-521</option>
+        <option value="rsa4096">RSA 4096</option>
+        <option value="rsa8192">RSA 8192 (slow)</option>
+        <option value="ed25519">Ed25519</option>
+        {% if pqc_enabled %}
+        <option value="mldsa44">ML-DSA-44 (post-quantum)</option>
+        <option value="mldsa65">ML-DSA-65 (post-quantum)</option>
+        <option value="mldsa87">ML-DSA-87 (post-quantum)</option>
+        {% endif %}
+      </select>
+
+      <label for="issueValidity">Validity</label>
+      <select id="issueValidity" name="validity">
+        <option value="30d">30 days</option>
+        <option value="90d">90 days</option>
+        <option value="1y">1 year</option>
+        <option value="2y" selected>2 years</option>
+      </select>
+
+      <label for="issueP12Password">PKCS#12 password <span class="hint">(optional — protects the .p12 bundle's private key)</span></label>
+      <input type="password" id="issueP12Password" name="p12_password" autocomplete="new-password">
+
+      <p class="hint">The private key is generated on the server for this request only and never stored.</p>
+      <div class="modal-actions">
+        <span class="spacer"></span>
+        <button type="submit" class="btn primary" id="issueSubmit">Issue</button>
+      </div>
+    </form>
+
+    <div id="issueResult" hidden>
+      <p class="notice ok" id="resultText"></p>
+      <p><strong>Download the private key now: it cannot be retrieved again.</strong></p>
+      <button type="button" class="btn primary wide" id="dlZip">Download everything (.zip)</button>
+      <div class="downloads">
+        <button type="button" class="btn" id="dlCert">Certificate</button>
+        <button type="button" class="btn" id="dlChain">Full chain</button>
+        <button type="button" class="btn" id="dlKey">Private key</button>
+        <button type="button" class="btn" id="dlP12">PKCS#12</button>
+      </div>
+      <div class="notice warn" id="discardWarn" hidden>
+        The private key has not been downloaded. Closing now loses it for good.
+        <button type="button" class="btn small danger" id="discardKey">Close anyway</button>
+      </div>
+      <div class="modal-actions">
+        {% if revoke_enabled %}<button type="button" class="btn" id="revokeOld" hidden>Revoke the previous certificate…</button>{% endif %}
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="issueDone">Done</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+{% endif %}
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="{{ url_for('static', filename='app.js') }}"
         data-revoke="{{ 'true' if revoke_enabled else 'false' }}"
